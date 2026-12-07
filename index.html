@@ -1,0 +1,936 @@
+
+from pathlib import Path
+import webbrowser
+
+html = r"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ماجراجویی پازل‌ها</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;
+ font-family:Tahoma,Arial;
+ background:linear-gradient(135deg,#d9f5ff,#f4e6ff);
+ color:#24324a;
+ text-align:center;
+}
+header{padding:18px 10px 8px}
+h1{color:#4b48a8;font-size:30px}
+.panel{
+ display:flex;
+ justify-content:center;
+ gap:10px;
+ flex-wrap:wrap;
+ align-items:center;
+ margin:10px;
+}
+button{
+ border:0;
+ border-radius:14px;
+ padding:11px 18px;
+ background:#625bd5;
+ color:white;
+ font-size:15px;
+ cursor:pointer;
+}
+#status{
+ font-weight:bold;
+ color:#4b48a8;
+ min-height:24px;
+}
+canvas{
+ display:block;
+ width:min(96vw,900px);
+ height:auto;
+ margin:10px auto 22px;
+ background:rgba(255,255,255,.72);
+ border:3px solid white;
+ border-radius:22px;
+ touch-action:none;
+}
+.note{
+ max-width:850px;
+ margin:0 auto 18px;
+ padding:0 14px;
+ font-size:13px;
+ line-height:1.9;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+<h1>🦖 ماجراجویی پازل‌ها 🦴</h1>
+<p>قطعه‌ها را بکش و روی جای درستشان رها کن!</p>
+</header>
+
+<div class="panel">
+<button id="start">شروع بازی</button>
+<button id="hint">راهنمایی</button>
+<span>⏱ زمان: <b id="timer">03:00</b></span>
+<span>⭐ امتیاز: <b id="score">0</b></span>
+</div>
+
+<div id="status">برای شروع، دکمه شروع بازی را بزن.</div>
+
+<canvas id="game" width="900" height="650"></canvas>
+
+<div class="note">
+برای داشتن شکل بیرونی دایناسور یا فسیل، عکس‌ها باید PNG با پس‌زمینه شفاف باشند.
+فایل‌های image1.png تا image7.png را کنار index.html قرار بده.
+</div>
+
+<script>
+const canvas=document.getElementById('game');
+const ctx=canvas.getContext('2d');
+
+const W=canvas.width;
+const H=canvas.height;
+
+const board={x:55,y:70,w:480,h:480};
+
+const rows=3;
+const cols=3;
+
+let img=new Image();
+let pieces=[];
+let selected=null;
+let offset={x:0,y:0};
+
+let seconds=180;
+let score=0;
+let started=false;
+let won=false;
+let timerId=null;
+let imageReady=false;
+let hintOn=false;
+
+function fitRect(iw,ih,box){
+ const s=Math.min(box.w/iw,box.h/ih);
+ const w=iw*s;
+ const h=ih*s;
+
+ return {
+  x:box.x+(box.w-w)/2,
+  y:box.y+(box.h-h)/2,
+  w,h
+ };
+}
+
+function loadRandomImage(){
+
+ const n=1+Math.floor(Math.random()*7);
+
+ img=new Image();
+
+ img.onload=()=>{
+  imageReady=true;
+  makePieces();
+ };
+
+ img.onerror=()=>{
+  imageReady=false;
+  document.getElementById('status').textContent=
+  'عکس PNG پیدا نشد! نام و محل عکس‌ها را بررسی کن.';
+  draw();
+ };
+
+ img.src=`image${n}.png`;
+}
+
+function makePieces(){
+
+ pieces=[];
+
+ const r=fitRect(img.width,img.height,board);
+
+ const off=document.createElement('canvas');
+ off.width=W;
+ off.height=H;
+
+ const oc=off.getContext('2d');
+
+ oc.clearRect(0,0,W,H);
+ oc.drawImage(img,r.x,r.y,r.w,r.h);
+
+ const cw=board.w/cols;
+ const ch=board.h/rows;
+
+ let idx=0;
+
+ for(let y=0;y<rows;y++){
+
+  for(let x=0;x<cols;x++){
+
+   const tile=document.createElement('canvas');
+
+   tile.width=Math.ceil(cw);
+   tile.height=Math.ceil(ch);
+
+   const tc=tile.getContext('2d');
+
+   // شفافیت PNG حفظ می‌شود.
+   tc.drawImage(
+    off,
+    x*cw+board.x,
+    y*ch+board.y,
+    cw,ch,
+    0,0,cw,ch
+   );
+
+   const px=585+(x%2)*145+(Math.random()*28-14);
+   const py=55+y*175+(Math.random()*25-12);
+
+   pieces.push({
+    tile,
+    x:px,
+    y:py,
+    tx:board.x+x*cw,
+    ty:board.y+y*ch,
+    w:cw,
+    h:ch,
+    done:false,
+    id:idx++
+   });
+  }
+ }
+
+ pieces.sort(()=>Math.random()-.5);
+
+ seconds=180;
+ score=0;
+ won=false;
+ started=true;
+ hintOn=false;
+
+ document.getElementById('score').textContent=score;
+ document.getElementById('timer').textContent='03:00';
+
+ document.getElementById('status').textContent=
+ 'آفرین! قطعات را در جای خودشان قرار بده.';
+
+ if(timerId)clearInterval(timerId);
+
+ timerId=setInterval(()=>{
+
+  if(!started||won)return;
+
+  seconds--;
+
+  document.getElementById('timer').textContent=
+   `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
+
+  if(seconds<=0){
+
+   clearInterval(timerId);
+   started=false;
+
+   document.getElementById('status').textContent=
+   'زمان تمام شد! دوباره تلاش کن.';
+  }
+
+ },1000);
+
+ draw();
+}
+
+function draw(){
+
+ ctx.clearRect(0,0,W,H);
+
+ ctx.save();
+
+ ctx.fillStyle='#f4f1ff';
+ ctx.strokeStyle='#8179cf';
+ ctx.lineWidth=3;
+ ctx.setLineDash([9,7]);
+
+ ctx.strokeRect(
+  board.x,board.y,board.w,board.h
+ );
+
+ ctx.setLineDash([]);
+
+ if(imageReady){
+
+  const r=fitRect(img.width,img.height,board);
+
+  // تصویر کم‌رنگ به عنوان راهنما
+  ctx.globalAlpha=.18;
+  ctx.drawImage(img,r.x,r.y,r.w,r.h);
+  ctx.globalAlpha=1;
+
+  ctx.strokeStyle='rgba(91,82,180,.28)';
+  ctx.lineWidth=2;
+
+  for(let c=1;c<cols;c++){
+
+   ctx.beginPath();
+   ctx.moveTo(board.x+c*board.w/cols,board.y);
+   ctx.lineTo(board.x+c*board.w/cols,board.y+board.h);
+   ctx.stroke();
+  }
+
+  for(let rr=1;rr<rows;rr++){
+
+   ctx.beginPath();
+   ctx.moveTo(board.x,board.y+rr*board.h/rows);
+   ctx.lineTo(board.x+board.w,board.y+rr*board.h/rows);
+   ctx.stroke();
+  }
+ }
+
+ ctx.restore();
+
+ ctx.fillStyle='#625bd5';
+ ctx.font='bold 20px Tahoma';
+ ctx.textAlign='center';
+ ctx.fillText('قطعات پازل',735,35);
+
+ for(const p of pieces){
+
+  if(p.done)continue;
+
+  ctx.save();
+
+  ctx.shadowColor='#35406455';
+  ctx.shadowBlur=8;
+  ctx.shadowOffsetY=4;
+
+  ctx.drawImage(p.tile,p.x,p.y,p.w,p.h);
+
+  ctx.restore();
+
+  ctx.strokeStyle='#625bd5';
+  ctx.lineWidth=2;
+
+  ctx.strokeRect(p.x,p.y,p.w,p.h);
+
+  if(hintOn){
+
+   ctx.strokeStyle='#ff9e36';
+   ctx.lineWidth=4;
+
+   ctx.strokeRect(p.tx,p.ty,p.w,p.h);
+  }
+ }
+
+ if(won){
+
+  ctx.fillStyle='rgba(255,255,255,.85)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle='#3d9b69';
+  ctx.font='bold 42px Tahoma';
+  ctx.textAlign='center';
+
+  ctx.fillText(
+   '🎉 آفرین! پازل کامل شد 🎉',
+   W/2,H/2
+  );
+ }
+}
+
+function pos(e){
+
+ const b=canvas.getBoundingClientRect();
+
+ return {
+  x:(e.clientX-b.left)*W/b.width,
+  y:(e.clientY-b.top)*H/b.height
+ };
+}
+
+canvas.addEventListener('pointerdown',e=>{
+
+ if(!started||won)return;
+
+ const q=pos(e);
+
+ for(let i=pieces.length-1;i>=0;i--){
+
+  const p=pieces[i];
+
+  if(
+   !p.done &&
+   q.x>=p.x &&
+   q.x<=p.x+p.w &&
+   q.y>=p.y &&
+   q.y<=p.y+p.h
+  ){
+
+   selected=p;
+
+   offset.x=q.x-p.x;
+   offset.y=q.y-p.y;
+
+   pieces.splice(i,1);
+   pieces.push(p);
+
+   canvas.setPointerCapture(e.pointerId);
+
+   draw();
+   break;
+  }
+ }
+});
+
+canvas.addEventListener('pointermove',e=>{
+
+ if(!selected)return;
+
+ const q=pos(e);
+
+ selected.x=q.x-offset.x;
+ selected.y=q.y-offset.y;
+
+ draw();
+});
+
+function release(){
+
+ if(!selected)return;
+
+ const p=selected;
+
+ const d=Math.hypot(
+  p.x-p.tx,
+  p.y-p.ty
+ );
+
+ if(d<48){
+
+  p.x=p.tx;
+  p.y=p.ty;
+  p.done=true;
+
+  score+=10;
+
+  document.getElementById('score').textContent=score;
+ }
+
+ selected=null;
+
+ if(pieces.every(z=>z.done)){
+
+  won=true;
+  started=false;
+
+  clearInterval(timerId);
+
+  document.getElementById('status').textContent=
+  'تبریک! تصویر را کامل کردی! 🎉';
+ }
+
+ draw();
+}
+
+canvas.addEventListener('pointerup',release);
+canvas.addEventListener('pointercancel',release);
+
+document.getElementById('start').addEventListener(
+ 'click',loadRandomImage
+);
+
+document.getElementById('hint').addEventListener('click',()=>{
+
+ if(!imageReady)return;
+
+ hintOn=true;
+ draw();
+
+ setTimeout(()=>{
+  hintOn=false;
+  draw();
+ },1300);
+});
+
+draw();
+
+</script>
+</body>
+</html>
+"""
+
+folder = Path(__file__).resolve().parent
+
+html_path = folder / "index.html"
+
+html_path.write_text(html, encoding="utf-8")
+
+print("بازی ساخته شد:", html_path)
+
+webbrowser.open(html_path.as_uri())
+
+from pathlib import Path
+import webbrowser
+
+html = r"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ماجراجویی پازل‌ها</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;
+ font-family:Tahoma,Arial;
+ background:linear-gradient(135deg,#d9f5ff,#f4e6ff);
+ color:#24324a;
+ text-align:center;
+}
+header{padding:18px 10px 8px}
+h1{color:#4b48a8;font-size:30px}
+.panel{
+ display:flex;
+ justify-content:center;
+ gap:10px;
+ flex-wrap:wrap;
+ align-items:center;
+ margin:10px;
+}
+button{
+ border:0;
+ border-radius:14px;
+ padding:11px 18px;
+ background:#625bd5;
+ color:white;
+ font-size:15px;
+ cursor:pointer;
+}
+#status{
+ font-weight:bold;
+ color:#4b48a8;
+ min-height:24px;
+}
+canvas{
+ display:block;
+ width:min(96vw,900px);
+ height:auto;
+ margin:10px auto 22px;
+ background:rgba(255,255,255,.72);
+ border:3px solid white;
+ border-radius:22px;
+ touch-action:none;
+}
+.note{
+ max-width:850px;
+ margin:0 auto 18px;
+ padding:0 14px;
+ font-size:13px;
+ line-height:1.9;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+<h1>🦖 ماجراجویی پازل‌ها 🦴</h1>
+<p>قطعه‌ها را بکش و روی جای درستشان رها کن!</p>
+</header>
+
+<div class="panel">
+<button id="start">شروع بازی</button>
+<button id="hint">راهنمایی</button>
+<span>⏱ زمان: <b id="timer">03:00</b></span>
+<span>⭐ امتیاز: <b id="score">0</b></span>
+</div>
+
+<div id="status">برای شروع، دکمه شروع بازی را بزن.</div>
+
+<canvas id="game" width="900" height="650"></canvas>
+
+<div class="note">
+برای داشتن شکل بیرونی دایناسور یا فسیل، عکس‌ها باید PNG با پس‌زمینه شفاف باشند.
+فایل‌های image1.png تا image7.png را کنار index.html قرار بده.
+</div>
+
+<script>
+const canvas=document.getElementById('game');
+const ctx=canvas.getContext('2d');
+
+const W=canvas.width;
+const H=canvas.height;
+
+const board={x:55,y:70,w:480,h:480};
+
+const rows=3;
+const cols=3;
+
+let img=new Image();
+let pieces=[];
+let selected=null;
+let offset={x:0,y:0};
+
+let seconds=180;
+let score=0;
+let started=false;
+let won=false;
+let timerId=null;
+let imageReady=false;
+let hintOn=false;
+
+function fitRect(iw,ih,box){
+ const s=Math.min(box.w/iw,box.h/ih);
+ const w=iw*s;
+ const h=ih*s;
+
+ return {
+  x:box.x+(box.w-w)/2,
+  y:box.y+(box.h-h)/2,
+  w,h
+ };
+}
+
+function loadRandomImage(){
+
+ const n=1+Math.floor(Math.random()*7);
+
+ img=new Image();
+
+ img.onload=()=>{
+  imageReady=true;
+  makePieces();
+ };
+
+ img.onerror=()=>{
+  imageReady=false;
+  document.getElementById('status').textContent=
+  'عکس PNG پیدا نشد! نام و محل عکس‌ها را بررسی کن.';
+  draw();
+ };
+
+ img.src=`image${n}.png`;
+}
+
+function makePieces(){
+
+ pieces=[];
+
+ const r=fitRect(img.width,img.height,board);
+
+ const off=document.createElement('canvas');
+ off.width=W;
+ off.height=H;
+
+ const oc=off.getContext('2d');
+
+ oc.clearRect(0,0,W,H);
+ oc.drawImage(img,r.x,r.y,r.w,r.h);
+
+ const cw=board.w/cols;
+ const ch=board.h/rows;
+
+ let idx=0;
+
+ for(let y=0;y<rows;y++){
+
+  for(let x=0;x<cols;x++){
+
+   const tile=document.createElement('canvas');
+
+   tile.width=Math.ceil(cw);
+   tile.height=Math.ceil(ch);
+
+   const tc=tile.getContext('2d');
+
+   // شفافیت PNG حفظ می‌شود.
+   tc.drawImage(
+    off,
+    x*cw+board.x,
+    y*ch+board.y,
+    cw,ch,
+    0,0,cw,ch
+   );
+
+   const px=585+(x%2)*145+(Math.random()*28-14);
+   const py=55+y*175+(Math.random()*25-12);
+
+   pieces.push({
+    tile,
+    x:px,
+    y:py,
+    tx:board.x+x*cw,
+    ty:board.y+y*ch,
+    w:cw,
+    h:ch,
+    done:false,
+    id:idx++
+   });
+  }
+ }
+
+ pieces.sort(()=>Math.random()-.5);
+
+ seconds=180;
+ score=0;
+ won=false;
+ started=true;
+ hintOn=false;
+
+ document.getElementById('score').textContent=score;
+ document.getElementById('timer').textContent='03:00';
+
+ document.getElementById('status').textContent=
+ 'آفرین! قطعات را در جای خودشان قرار بده.';
+
+ if(timerId)clearInterval(timerId);
+
+ timerId=setInterval(()=>{
+
+  if(!started||won)return;
+
+  seconds--;
+
+  document.getElementById('timer').textContent=
+   `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
+
+  if(seconds<=0){
+
+   clearInterval(timerId);
+   started=false;
+
+   document.getElementById('status').textContent=
+   'زمان تمام شد! دوباره تلاش کن.';
+  }
+
+ },1000);
+
+ draw();
+}
+
+function draw(){
+
+ ctx.clearRect(0,0,W,H);
+
+ ctx.save();
+
+ ctx.fillStyle='#f4f1ff';
+ ctx.strokeStyle='#8179cf';
+ ctx.lineWidth=3;
+ ctx.setLineDash([9,7]);
+
+ ctx.strokeRect(
+  board.x,board.y,board.w,board.h
+ );
+
+ ctx.setLineDash([]);
+
+ if(imageReady){
+
+  const r=fitRect(img.width,img.height,board);
+
+  // تصویر کم‌رنگ به عنوان راهنما
+  ctx.globalAlpha=.18;
+  ctx.drawImage(img,r.x,r.y,r.w,r.h);
+  ctx.globalAlpha=1;
+
+  ctx.strokeStyle='rgba(91,82,180,.28)';
+  ctx.lineWidth=2;
+
+  for(let c=1;c<cols;c++){
+
+   ctx.beginPath();
+   ctx.moveTo(board.x+c*board.w/cols,board.y);
+   ctx.lineTo(board.x+c*board.w/cols,board.y+board.h);
+   ctx.stroke();
+  }
+
+  for(let rr=1;rr<rows;rr++){
+
+   ctx.beginPath();
+   ctx.moveTo(board.x,board.y+rr*board.h/rows);
+   ctx.lineTo(board.x+board.w,board.y+rr*board.h/rows);
+   ctx.stroke();
+  }
+ }
+
+ ctx.restore();
+
+ ctx.fillStyle='#625bd5';
+ ctx.font='bold 20px Tahoma';
+ ctx.textAlign='center';
+ ctx.fillText('قطعات پازل',735,35);
+
+ for(const p of pieces){
+
+  if(p.done)continue;
+
+  ctx.save();
+
+  ctx.shadowColor='#35406455';
+  ctx.shadowBlur=8;
+  ctx.shadowOffsetY=4;
+
+  ctx.drawImage(p.tile,p.x,p.y,p.w,p.h);
+
+  ctx.restore();
+
+  ctx.strokeStyle='#625bd5';
+  ctx.lineWidth=2;
+
+  ctx.strokeRect(p.x,p.y,p.w,p.h);
+
+  if(hintOn){
+
+   ctx.strokeStyle='#ff9e36';
+   ctx.lineWidth=4;
+
+   ctx.strokeRect(p.tx,p.ty,p.w,p.h);
+  }
+ }
+
+ if(won){
+
+  ctx.fillStyle='rgba(255,255,255,.85)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle='#3d9b69';
+  ctx.font='bold 42px Tahoma';
+  ctx.textAlign='center';
+
+  ctx.fillText(
+   '🎉 آفرین! پازل کامل شد 🎉',
+   W/2,H/2
+  );
+ }
+}
+
+function pos(e){
+
+ const b=canvas.getBoundingClientRect();
+
+ return {
+  x:(e.clientX-b.left)*W/b.width,
+  y:(e.clientY-b.top)*H/b.height
+ };
+}
+
+canvas.addEventListener('pointerdown',e=>{
+
+ if(!started||won)return;
+
+ const q=pos(e);
+
+ for(let i=pieces.length-1;i>=0;i--){
+
+  const p=pieces[i];
+
+  if(
+   !p.done &&
+   q.x>=p.x &&
+   q.x<=p.x+p.w &&
+   q.y>=p.y &&
+   q.y<=p.y+p.h
+  ){
+
+   selected=p;
+
+   offset.x=q.x-p.x;
+   offset.y=q.y-p.y;
+
+   pieces.splice(i,1);
+   pieces.push(p);
+
+   canvas.setPointerCapture(e.pointerId);
+
+   draw();
+   break;
+  }
+ }
+});
+
+canvas.addEventListener('pointermove',e=>{
+
+ if(!selected)return;
+
+ const q=pos(e);
+
+ selected.x=q.x-offset.x;
+ selected.y=q.y-offset.y;
+
+ draw();
+});
+
+function release(){
+
+ if(!selected)return;
+
+ const p=selected;
+
+ const d=Math.hypot(
+  p.x-p.tx,
+  p.y-p.ty
+ );
+
+ if(d<48){
+
+  p.x=p.tx;
+  p.y=p.ty;
+  p.done=true;
+
+  score+=10;
+
+  document.getElementById('score').textContent=score;
+ }
+
+ selected=null;
+
+ if(pieces.every(z=>z.done)){
+
+  won=true;
+  started=false;
+
+  clearInterval(timerId);
+
+  document.getElementById('status').textContent=
+  'تبریک! تصویر را کامل کردی! 🎉';
+ }
+
+ draw();
+}
+
+canvas.addEventListener('pointerup',release);
+canvas.addEventListener('pointercancel',release);
+
+document.getElementById('start').addEventListener(
+ 'click',loadRandomImage
+);
+
+document.getElementById('hint').addEventListener('click',()=>{
+
+ if(!imageReady)return;
+
+ hintOn=true;
+ draw();
+
+ setTimeout(()=>{
+  hintOn=false;
+  draw();
+ },1300);
+});
+
+draw();
+
+</script>
+</body>
+</html>
+"""
+
+folder = Path(__file__).resolve().parent
+
+html_path = folder / "index.html"
+
+html_path.write_text(html, encoding="utf-8")
+
+print("بازی ساخته شد:", html_path)
+
+webbrowser.open(html_path.as_uri())
